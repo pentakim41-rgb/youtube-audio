@@ -61,6 +61,7 @@ class MainWindow(ctk.CTk):
         self.pending_fetches = 0
         self.lyrics_uid: int | None = None  # 가사 구역에 보이는 곡
         self.lyrics_loaded = ""  # 불러왔을 때 가사 (고쳤는지 비교용)
+        self._press_selection: tuple = ()  # 클릭 직전의 선택 (더블클릭 때 여러 곡 선택을 되살리는 용도)
         self._fetch_lock = threading.Lock()
 
         self.qm = QueueManager(settings, history, memory, on_event=lambda t: self.ui_queue.put(("track", t)))
@@ -140,7 +141,8 @@ class MainWindow(ctk.CTk):
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.grid(row=0, column=0, sticky="nsew", padx=(2, 0), pady=2)
         scroll.grid(row=0, column=1, sticky="ns", pady=2)
-        self.tree.bind("<Double-1>", lambda _e: self._edit_selected())
+        self.tree.bind("<ButtonPress-1>", self._on_tree_press)
+        self.tree.bind("<Double-1>", self._on_tree_double_click)
         self.tree.bind("<<TreeviewSelect>>", lambda _e: self._on_select())
 
         self.empty_label = ctk.CTkLabel(
@@ -305,6 +307,19 @@ class MainWindow(ctk.CTk):
 
     def _select_all(self) -> None:
         self.tree.selection_set(self.tree.get_children())
+
+    def _on_tree_press(self, _event) -> None:
+        # 목록 기본 동작이 선택을 바꾸기 '전'에 불린다 → 바뀌기 전 선택을 기억
+        self._press_selection = self.tree.selection()
+
+    def _on_tree_double_click(self, event) -> None:
+        # 더블클릭의 첫 클릭이 여러 곡 선택을 그 한 곡으로 줄여 버리므로,
+        # 선택된 곡들 중 하나를 더블클릭했으면 원래 선택을 되살려 전체를 편집한다
+        item = self.tree.identify_row(event.y)
+        before = self._press_selection
+        if item and len(before) > 1 and item in before:
+            self.tree.selection_set(before)
+        self._edit_selected()
 
     def _delete_selected(self) -> None:
         selected = self._selected_tracks()

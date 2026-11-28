@@ -40,7 +40,7 @@ def cover_bytes():
     return buf.getvalue()
 
 
-def run_track(tmp_path, monkeypatch, source, cover_bytes, track, **settings_kw):
+def run_track(tmp_path, monkeypatch, source, cover_bytes, track, info=None, **settings_kw):
     settings = Settings(output_dir=str(tmp_path / "out"), retries=0, **settings_kw)
     settings.normalize()
     monkeypatch.setattr(pipeline_mod, "work_root", lambda: tmp_path / "work")
@@ -50,7 +50,7 @@ def run_track(tmp_path, monkeypatch, source, cover_bytes, track, **settings_kw):
         dst = workdir / f"{t.video_id}.m4a"
         shutil.copy(source, dst)
         on_progress(1.0, "")
-        return dst, {"duration": 3, "thumbnails": []}
+        return dst, {"duration": 3, "thumbnails": [], **(info or {})}
 
     monkeypatch.setattr(pipeline_mod, "download_audio", fake_download)
     monkeypatch.setattr(pipeline_mod, "fetch_cover", lambda urls, crop: __import__("core.cover", fromlist=["x"]).make_cover(cover_bytes, crop))
@@ -252,13 +252,36 @@ def test_needs():
 def test_lyrics_saved_with_track(tmp_path, monkeypatch, source, cover_bytes):
     from core.lyrics import Lyrics, read_lyrics
     synced = "[00:01.00]첫 줄\n[00:02.00]둘째 줄\n"
-    monkeypatch.setattr(pipeline_mod, "fetch_lyrics", lambda *a, **k: Lyrics(synced, ""))
+    calls = []
+
+    def fake_fetch(artist, title, duration=None, **kw):
+        calls.append((artist, title, duration, kw))
+        return Lyrics(synced, "")
+
+    monkeypatch.setattr(pipeline_mod, "fetch_lyrics", fake_fetch)
+    subs = {"ko": [{"ext": "json3", "url": "http://x/ko"}]}
     t = make_track()
-    run_track(tmp_path, monkeypatch, source, cover_bytes, t, format="mp3")
+    run_track(tmp_path, monkeypatch, source, cover_bytes, t, info={"subtitles": subs, "language": "ko"}, format="mp3")
     assert t.status == Status.DONE, t.message
     out = tmp_path / "out" / "IU - Blueming.mp3"
     assert "[00:02.00]둘째 줄" in out.with_suffix(".lrc").read_text(encoding="utf-8-sig")
     assert ID3(str(out)).getall("USLT")[0].text == "첫 줄\n둘째 줄"
     assert read_lyrics(out) == "첫 줄\n둘째 줄"
+    # 가사 시간 확인에 받은 파일의 실제 길이와 영상의 공식 자막을 넘긴다
+    (artist, title, duration, kw), = calls
+    assert (artist, title) == ("IU", "Blueming") and abs(duration - 3) < 0.3
+    assert kw["subtitles"] == subs and kw["language"] == "ko"
+
+
+def test_plain_only_lyrics_make_no_lrc(tmp_path, monkeypatch, source, cover_bytes):
+    """시간 정보가 없는 가사는 파일 안에만 넣고, 가짜 시간을 붙인 .lrc 는 만들지 않는다."""
+    from core.lyrics import Lyrics
+    monkeypatch.setattr(pipeline_mod, "fetch_lyrics", lambda *a, **k: Lyrics("", "첫 줄\n둘째 줄"))
+    t = make_track()
+    run_track(tmp_path, monkeypatch, source, cover_bytes, t, format="mp3")
+    out = tmp_path / "out" / "IU - Blueming.mp3"
+    assert t.status == Status.DONE, t.message
+    assert ID3(str(out)).getall("USLT")[0].text == "첫 줄\n둘째 줄"
+    assert not out.with_suffix(".lrc").exists()
 
 

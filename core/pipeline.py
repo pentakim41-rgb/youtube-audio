@@ -18,7 +18,7 @@ from core.cover import candidate_urls, fetch_cover
 from core.downloader import download_audio
 from core.errors import AppError, CancelledError
 from core.history import ArtistMemory, History
-from core.lyrics import fetch_lyrics, save_lyrics, strip_timestamps
+from core.lyrics import audio_duration, fetch_lyrics, save_lyrics, strip_timestamps
 from core.metadata import apply_guess, guess_from_info
 from core.models import Status, Track
 from core.tagger import write_tags
@@ -172,7 +172,7 @@ class Pipeline:
         shutil.move(str(converted), str(final))
         if settings.fetch_lyrics:
             update(Status.TAGGING, TAG_END, "가사 찾는 중")
-            self._add_lyrics(track, final)
+            self._add_lyrics(track, final, info)
 
         track.output_path = str(final)
         track.formats.add(settings.format)
@@ -184,11 +184,16 @@ class Pipeline:
 
     # ------------------------------------------------------------------
     @staticmethod
-    def _add_lyrics(track: Track, final: Path) -> None:
-        """가사를 찾아 파일 안(USLT)과 .lrc 에 저장. 못 찾거나 실패해도 곡 저장은 그대로 완료."""
+    def _add_lyrics(track: Track, final: Path, info: dict) -> None:
+        """가사를 찾아 파일 안(USLT)과 .lrc 에 저장. 못 찾거나 실패해도 곡 저장은 그대로 완료.
+
+        시간은 받은 파일의 실제 길이와 영상의 공식 자막으로 확인한다.
+        """
         try:
-            found = fetch_lyrics(track.artist, track.title, track.duration)
+            found = fetch_lyrics(track.artist, track.title, audio_duration(final) or track.duration,
+                                 subtitles=info.get("subtitles"), language=info.get("language"))
             if found:
+                log.info("가사 %s: %s", found.note or "찾음", track.display_name())
                 text = strip_timestamps(found.synced) if found.synced else found.plain
                 save_lyrics(final, text, found.synced)
         except Exception as exc:
